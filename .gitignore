@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+*.sqlite3
+
+# Go
+*.exe
+*.test
+*.out
+vendor/
+go.work
+go.work.sum
+
+# Docker
+*.qcow2
+*.vmdk
+
+# Frontend (HTMX/Tailwind)
+node_modules/
+dist/
+public/build/
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Security
+*.pem
+*.key
+secrets/

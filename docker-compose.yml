@@ -1,0 +1,32 @@
+services:
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    networks:
+      - docflow-net
+
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    depends_on:
+      - nats
+    env_file: .env
+    networks:
+      - docflow-net
+
+  go-agent:
+    build: ./go-agents
+    ports:
+      - "8080:8080"
+    depends_on:
+      - nats
+    networks:
+      - docflow-net
+
+networks:
+  docflow-net:
+    driver: bridge
