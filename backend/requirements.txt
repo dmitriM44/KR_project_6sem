@@ -1,6 +1,15 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.6
-pydantic==2.9.0
-nats-py==2.9.0
-python-dotenv==1.0.1
-httpx==0.27.0
+# file: backend/requirements.txt
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+nats-py
+python-dotenv
+httpx
+# Database
+sqlalchemy[asyncio]
+asyncpg
+python-multipart
+# Тестовые
+pytest
+pytest-asyncio

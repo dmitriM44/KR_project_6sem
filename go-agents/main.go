@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -22,11 +23,8 @@ func main() {
 	}
 	defer nc.Close()
 
-	jobs := make(chan string, 100)
-	go func() {
-		for range jobs {
-		}
-	}()
+	fmt.Println("[main] Connected to NATS, starting worker pool...")
+	go StartWorkerPool(nc, 3)
 
 	r := gin.Default()
 

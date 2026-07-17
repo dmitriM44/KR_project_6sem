@@ -1,31 +1,57 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: docflow-postgres
+    environment:
+      POSTGRES_USER: docflow
+      POSTGRES_PASSWORD: docflow
+      POSTGRES_DB: docflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - docflow-net
+    restart: unless-stopped
+
   nats:
     image: nats:2.10-alpine
+    container_name: docflow-nats
     command: ["-js"]
     ports:
       - "4222:4222"
       - "8222:8222"
     networks:
       - docflow-net
+    restart: unless-stopped
 
   backend:
     build: ./backend
+    container_name: docflow-backend
     ports:
       - "8000:8000"
     depends_on:
+      - postgres
       - nats
     env_file: .env
     networks:
       - docflow-net
+    restart: unless-stopped
 
   go-agent:
     build: ./go-agents
+    container_name: docflow-agent
     ports:
       - "8080:8080"
     depends_on:
       - nats
     networks:
       - docflow-net
+    restart: unless-stopped
+    env_file: .env
+
+volumes:
+  pgdata:
 
 networks:
   docflow-net:
