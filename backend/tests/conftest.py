@@ -1,45 +1,67 @@
 # file: backend/tests/conftest.py
+from __future__ import annotations
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 import pytest_asyncio
-from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 
-@pytest.fixture
-def mock_db():
-    """In-memory DB mock for tests"""
-    return {}
 
 @pytest.fixture
 def mock_nc():
-    """NATS client mock with all required methods"""
-    nc = AsyncMock()
+    nc = MagicMock()
     nc.is_connected = True
     nc.publish = AsyncMock()
-    nc.subscribe = AsyncMock(return_value=AsyncMock())
     nc.drain = AsyncMock()
     return nc
 
+
+class FakeSession:
+    def __init__(self):
+        self._docs: dict[int, object] = {}
+        self._next_id = 1
+
+    def add(self, doc):
+        doc.id = self._next_id
+        self._docs[self._next_id] = doc
+        self._next_id += 1
+
+    async def commit(self):
+        pass
+
+    async def refresh(self, doc):
+        if getattr(doc, "id", None) is None:
+            doc.id = self._next_id - 1
+            self._docs[doc.id] = doc
+        if getattr(doc, "created_at", None) is None:
+            doc.created_at = datetime.now(timezone.utc)
+
+    async def get(self, model, pk):
+        return self._docs.get(pk)
+
+    async def execute(self, stmt):
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = list(self._docs.values())
+        return result
+
+
 @pytest_asyncio.fixture(loop_scope="function")
-async def app_client(mock_db, mock_nc):
-    """Test client with mocked dependencies"""
-    # Импортируем приложение ПОСЛЕ создания моков
+async def app_client(mock_nc):
     from app.main import app
-    
-    # Создаём зависимости-заглушки
-    async def get_test_db():
-        return mock_db
-    
-    async def get_test_nats():
-        return mock_nc
-    
-    # Переопределяем зависимости
-    app.dependency_overrides = {
-        "app.main.get_db": get_test_db,
-        "app.main.get_nats": get_test_nats,
-    }
-    
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        yield client
-    
-    # Очищаем после теста
+    from app.database import get_db
+
+    session = FakeSession()
+
+    async def override_get_db():
+        yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    with patch("app.api.documents._get_nats_client", return_value=mock_nc):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            yield client
+
     app.dependency_overrides.clear()

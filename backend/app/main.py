@@ -1,6 +1,7 @@
 # file: backend/app/main.py
 from __future__ import annotations
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,7 @@ from .config import settings
 from .database import Base, engine
 from .worker import start_classifier_listener
 
+logger = logging.getLogger(__name__)
 nc: nats_lib.NATS | None = None
 
 
@@ -20,17 +22,31 @@ nc: nats_lib.NATS | None = None
 async def lifespan(app: FastAPI):
     global nc
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("Database tables created")
+    except Exception as exc:
+        logger.error("Database init failed: %s", exc)
+        raise
 
-    nc = await nats_lib.connect(settings.nats_url)
+    try:
+        nc = await nats_lib.connect(settings.nats_url)
+        logger.info("Connected to NATS at %s", settings.nats_url)
+    except Exception as exc:
+        logger.error("NATS connection failed: %s", exc)
+        raise
+
     asyncio.create_task(start_classifier_listener(nc))
-
     os.makedirs(settings.upload_dir, exist_ok=True)
 
     yield
 
-    await nc.drain()
+    try:
+        if nc:
+            await nc.drain()
+    except Exception as exc:
+        logger.warning("NATS drain error: %s", exc)
     await engine.dispose()
 
 

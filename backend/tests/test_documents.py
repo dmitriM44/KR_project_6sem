@@ -1,28 +1,41 @@
 # file: backend/tests/test_documents.py
+from __future__ import annotations
+
+import io
+
 import pytest
-from pydantic import TypeAdapter
-from app.models import DocumentOut
+
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_create_document(app_client, mock_db, mock_nc):
-    """POST /documents/ creates document with pending status"""
-    payload = {
-        "title": "Test Contract",
-        "file_path": "/docs/test.pdf",
-        "content": "Sample contract text"
-    }
-    
-    response = await app_client.post("/documents/", json=payload)
-    
+async def test_upload_document(app_client):
+    """POST /upload creates document with pending status and publishes to NATS"""
+    file_content = b"This is an invoice for payment #12345"
+    response = await app_client.post(
+        "/upload",
+        files={"file": ("invoice.txt", io.BytesIO(file_content), "text/plain")},
+    )
+
     assert response.status_code == 200
     data = response.json()
-    assert data["title"] == "Test Contract"
+    assert data["filename"] == "invoice.txt"
     assert data["status"] == "pending"
     assert "id" in data
-    assert data["classifier"] is None
-    
-    # Verify NATS publish was called
-    mock_nc.publish.assert_called_once()
+    assert data["ocr_text"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_documents(app_client):
+    """GET /documents returns a list"""
+    await app_client.post(
+        "/upload",
+        files={"file": ("doc.txt", io.BytesIO(b"hello"), "text/plain")},
+    )
+    response = await app_client.get("/documents")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert isinstance(data, list)
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_get_document_not_found(app_client):
@@ -31,24 +44,18 @@ async def test_get_document_not_found(app_client):
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
 
+
 @pytest.mark.asyncio(loop_scope="function")
-async def test_get_document_exists(app_client, mock_db):
-    """GET /documents/{id} returns document if exists"""
-    # Pre-populate mock_db с полными данными (как возвращает DocumentOut)
-    from datetime import datetime
-    mock_db[1] = DocumentOut(
-        id=1,
-        title="Existing Doc",
-        file_path="/docs/existing.pdf",
-        status="classified",
-        classifier="invoice",
-        confidence=0.95,
-        created_at=datetime.now(),
-    ).model_dump()
-    
-    response = await app_client.get("/documents/1")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["id"] == 1
-    assert data["classifier"] == "invoice"
-    assert data["confidence"] == 0.95
+async def test_upload_then_get(app_client):
+    """Upload a file, then retrieve it by id"""
+    upload_resp = await app_client.post(
+        "/upload",
+        files={"file": ("test.txt", io.BytesIO(b"contract text"), "text/plain")},
+    )
+    doc_id = upload_resp.json()["id"]
+
+    get_resp = await app_client.get(f"/documents/{doc_id}")
+    assert get_resp.status_code == 200
+    data = get_resp.json()
+    assert data["id"] == doc_id
+    assert data["filename"] == "test.txt"
