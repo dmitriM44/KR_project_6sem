@@ -1,11 +1,15 @@
 # file: backend/tests/conftest.py
 from __future__ import annotations
-from datetime import datetime, timezone
+
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+
+from app.models import User, UserRole
+from tests.fake_session import FakeSession
 
 
 @pytest.fixture
@@ -17,46 +21,33 @@ def mock_nc():
     return nc
 
 
-class FakeSession:
-    def __init__(self):
-        self._docs: dict[int, object] = {}
-        self._next_id = 1
-
-    def add(self, doc):
-        doc.id = self._next_id
-        self._docs[self._next_id] = doc
-        self._next_id += 1
-
-    async def commit(self):
-        pass
-
-    async def refresh(self, doc):
-        if getattr(doc, "id", None) is None:
-            doc.id = self._next_id - 1
-            self._docs[doc.id] = doc
-        if getattr(doc, "created_at", None) is None:
-            doc.created_at = datetime.now(timezone.utc)
-
-    async def get(self, model, pk):
-        return self._docs.get(pk)
-
-    async def execute(self, stmt):
-        result = MagicMock()
-        result.scalars.return_value.all.return_value = list(self._docs.values())
-        return result
-
-
 @pytest_asyncio.fixture(loop_scope="function")
 async def app_client(mock_nc):
-    from app.main import app
     from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.main import app
 
     session = FakeSession()
+
+    test_user = User(
+        id=uuid.uuid4(),
+        company_ogrn="1027700132195",
+        username="admin",
+        password_hash="unused",
+        full_name="Test Admin",
+        role=UserRole.admin,
+        is_active=True,
+    )
+    session.add(test_user)
 
     async def override_get_db():
         yield session
 
+    async def override_get_current_user():
+        return test_user
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
 
     with patch("app.api.documents._get_nats_client", return_value=mock_nc):
         async with AsyncClient(

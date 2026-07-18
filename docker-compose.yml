@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: docflow
       POSTGRES_DB: docflow
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
@@ -47,8 +47,11 @@ services:
       - "8080:8080"
     depends_on:
       - nats
+      - postgres
       - backend
-    env_file: .env
+    environment:
+      NATS_URL: nats://nats:4222
+      DATABASE_URL: postgresql://docflow:docflow@postgres:5432/docflow
     volumes:
       - uploads:/app/uploads
     networks:

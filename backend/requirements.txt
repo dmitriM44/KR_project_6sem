@@ -10,6 +10,12 @@ httpx
 sqlalchemy[asyncio]
 asyncpg
 python-multipart
-# Тестовые
+# Migrations
+alembic
+psycopg2-binary
+# Auth
+bcrypt
+python-jose[cryptography]
+# Tests
 pytest
 pytest-asyncio
