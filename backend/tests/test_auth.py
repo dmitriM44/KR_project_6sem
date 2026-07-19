@@ -41,6 +41,7 @@ def _make_session_with_data():
         password_hash=password_hash,
         full_name="Test Admin",
         role=UserRole.admin,
+        position="Генеральный директор",
         is_active=True,
     )
     session.add(admin)

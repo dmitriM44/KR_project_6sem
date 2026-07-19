@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 from sqlalchemy.sql.elements import BinaryExpression, BooleanClauseList
+from sqlalchemy import inspect as sa_inspect
 
 
 class FakeSession:
@@ -69,6 +70,15 @@ class FakeSession:
             return False
         if hasattr(obj_val, "value"):
             obj_val = obj_val.value
+
+        operator_str = str(expr.operator)
+
+        if "in_" in operator_str:
+            expected_list = self._resolve_value(expr.right)
+            if isinstance(expected_list, list):
+                obj_str = str(obj_val)
+                return obj_str in [str(e) for e in expected_list]
+            return False
 
         expected = self._resolve_value(expr.right)
         return obj_val == expected

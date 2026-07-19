@@ -119,6 +119,16 @@ func TestClassifyUnknown(t *testing.T) {
 	}
 }
 
+func TestClassifyInvoiceSpecific(t *testing.T) {
+	docType, conf := classify("Счёт-Фактура №123 от 01.07.2026 НДС 20% сумма 100000", "chet_f.pdf")
+	if docType != "invoice" {
+		t.Errorf("expected 'invoice', got '%s'", docType)
+	}
+	if conf < 0.80 || conf > 0.99 {
+		t.Errorf("confidence out of range: %f", conf)
+	}
+}
+
 func TestOCR_MissingFile(t *testing.T) {
 	text := ExtractText("/nonexistent/path/file.txt")
 	if text == "" {
@@ -216,6 +226,36 @@ func TestExtractText_CSV(t *testing.T) {
 	text := ExtractText(tmpFile.Name())
 	if !strings.Contains(text, "name,value") {
 		t.Errorf("expected CSV content, got: %s", text)
+	}
+}
+
+func TestExtractText_DOCX(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "test-*.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Write([]byte("fake docx content"))
+	tmpFile.Close()
+
+	text := ExtractText(tmpFile.Name())
+	if text == "" {
+		t.Fatal("expected non-empty text for docx fallback")
+	}
+}
+
+func TestExtractText_DOC(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "test-*.doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Write([]byte("fake doc content"))
+	tmpFile.Close()
+
+	text := ExtractText(tmpFile.Name())
+	if text == "" {
+		t.Fatal("expected non-empty text for doc fallback")
 	}
 }
 

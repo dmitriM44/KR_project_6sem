@@ -19,10 +19,12 @@ go.work.sum
 *.qcow2
 *.vmdk
 
-# Frontend (HTMX/Tailwind)
+# Frontend
 node_modules/
 dist/
-public/build/
+
+# Uploads
+uploads/
 
 # IDE & OS
 .vscode/
@@ -36,3 +38,11 @@ Thumbs.db
 *.pem
 *.key
 secrets/
+
+#Files
+*.pdf
+*.doc
+*.docx
+*.png
+*.jpg
+*.txt

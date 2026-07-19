@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.models import Document, DocumentStatus, User, UserRole
+from app.models import Document, DocumentHistory, DocumentStatus, User, UserRole
 from tests.fake_session import FakeSession
 
 
@@ -21,6 +24,7 @@ def _make_user(role: UserRole, username: str = "testuser") -> User:
         password_hash="unused",
         full_name=f"Test {username.title()}",
         role=role,
+        position="Тестовая должность",
         is_active=True,
     )
 
@@ -393,4 +397,143 @@ async def test_status_transition_invalid_from(app_client):
 
     app.dependency_overrides.clear()
     assert resp.status_code == 400
-    assert "Cannot transition" in resp.json()["detail"]
+    assert "Недопустимый переход статуса" in resp.json()["detail"]
+
+
+# ── Download tests ─────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_download_document(app_client):
+    """GET /documents/{id}/download returns the file"""
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
+        f.write(b"hello world")
+        tmp_path = f.name
+
+    session = FakeSession()
+    admin = _make_user(UserRole.admin, "admin")
+    doc = Document(
+        id=uuid.uuid4(),
+        company_ogrn="1027700132195",
+        uploader_id=admin.id,
+        original_filename="test.txt",
+        file_path=tmp_path,
+        file_size=11,
+        mime_type="text/plain",
+        status=DocumentStatus.pending,
+    )
+    session.add(doc)
+
+    from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.main import app
+
+    async def override_get_db():
+        yield session
+
+    async def override_get_current_user():
+        return admin
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(f"/documents/{doc.id}/download")
+        assert resp.status_code == 200
+        assert resp.text == "hello world"
+    finally:
+        app.dependency_overrides.clear()
+        os.unlink(tmp_path)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_download_document_not_found(app_client):
+    """GET /documents/{id}/download returns 404 for non-existent doc"""
+    fake_id = "00000000-0000-0000-0000-000000000000"
+    resp = await app_client.get(f"/documents/{fake_id}/download")
+    assert resp.status_code == 404
+
+
+# ── History tests ──────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_get_document_history_empty(app_client):
+    """GET /documents/{id}/history returns empty list when no history"""
+    upload_resp = await app_client.post(
+        "/documents",
+        files={"file": ("hist.txt", io.BytesIO(b"test"), "text/plain")},
+    )
+    doc_id = upload_resp.json()["id"]
+
+    resp = await app_client.get(f"/documents/{doc_id}/history")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert isinstance(data, list)
+    assert len(data) == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_get_document_history_with_entries():
+    """GET /documents/{id}/history returns history entries with changed_by_name"""
+    session = FakeSession()
+    admin = _make_user(UserRole.admin, "admin")
+    session.add(admin)
+
+    doc = Document(
+        id=uuid.uuid4(),
+        company_ogrn="1027700132195",
+        uploader_id=admin.id,
+        original_filename="hist2.txt",
+        file_path="/tmp/hist2.txt",
+        file_size=10,
+        mime_type="text/plain",
+        status=DocumentStatus.pending,
+    )
+    session.add(doc)
+
+    entry = DocumentHistory(
+        id=uuid.uuid4(),
+        document_id=doc.id,
+        changed_by=admin.id,
+        old_status="pending",
+        new_status="awaiting_signature",
+        comment="Advanced to awaiting",
+        changed_at=datetime.now(timezone.utc),
+    )
+    session.add(entry)
+
+    from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.main import app
+
+    async def override_get_db():
+        yield session
+
+    async def override_get_current_user():
+        return admin
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(f"/documents/{doc.id}/history")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data) == 1
+        assert data[0]["changed_by_name"] == "Test Admin"
+        assert data[0]["old_status"] == "pending"
+        assert data[0]["new_status"] == "awaiting_signature"
+        assert data[0]["comment"] == "Advanced to awaiting"
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_get_document_history_not_found(app_client):
+    """GET /documents/{id}/history returns 404 for non-existent doc"""
+    fake_id = "00000000-0000-0000-0000-000000000000"
+    resp = await app_client.get(f"/documents/{fake_id}/history")
+    assert resp.status_code == 404

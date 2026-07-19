@@ -35,9 +35,10 @@ func (db *RouterDB) Close() {
 func (db *RouterDB) GetRoutingRule(companyOgrn string, docType string) (string, error) {
 	var targetUserID *string
 	var targetRole string
+	var targetPosition *string
 
 	err := db.Conn.QueryRow(context.Background(),
-		`SELECT target_user_id, target_role
+		`SELECT target_user_id, target_role, target_position
 		 FROM routing_rules
 		 WHERE company_ogrn = $1
 		   AND doc_type = $2
@@ -45,7 +46,7 @@ func (db *RouterDB) GetRoutingRule(companyOgrn string, docType string) (string, 
 		 ORDER BY priority DESC
 		 LIMIT 1`,
 		companyOgrn, docType,
-	).Scan(&targetUserID, &targetRole)
+	).Scan(&targetUserID, &targetRole, &targetPosition)
 
 	if err != nil {
 		return "", err
@@ -55,11 +56,39 @@ func (db *RouterDB) GetRoutingRule(companyOgrn string, docType string) (string, 
 		return *targetUserID, nil
 	}
 
+	if targetPosition != nil && *targetPosition != "" {
+		userID, err := db.GetExecutorByPosition(companyOgrn, *targetPosition)
+		if err == nil && userID != "" {
+			return userID, nil
+		}
+	}
+
 	if targetRole != "" {
 		return db.GetFirstExecutorByRole(companyOgrn, targetRole)
 	}
 
 	return "", nil
+}
+
+func (db *RouterDB) GetExecutorByPosition(companyOgrn string, position string) (string, error) {
+	var userID string
+
+	err := db.Conn.QueryRow(context.Background(),
+		`SELECT id
+		 FROM users
+		 WHERE company_ogrn = $1
+		   AND position = $2
+		   AND role = 'executor'
+		   AND is_active = TRUE
+		 LIMIT 1`,
+		companyOgrn, position,
+	).Scan(&userID)
+
+	if err != nil {
+		return "", err
+	}
+
+	return userID, nil
 }
 
 func (db *RouterDB) GetFirstExecutorByRole(companyOgrn string, role string) (string, error) {

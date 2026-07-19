@@ -38,6 +38,7 @@ def _setup_session_with_notifications():
         password_hash="unused",
         full_name="Test User",
         role=UserRole.executor,
+        position="Тестовая должность",
         is_active=True,
     )
     session.add(user)

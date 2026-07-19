@@ -87,6 +87,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    position: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     role: Mapped[UserRole] = mapped_column(
         Enum(UserRole, name="user_role", create_constraint=True), nullable=False
     )
@@ -162,9 +163,12 @@ class Document(Base):
         back_populates="executed_documents", foreign_keys=[executor_id]
     )
     signer: Mapped[Optional[User]] = relationship(foreign_keys=[signed_by])
-    notifications: Mapped[list[Notification]] = relationship(back_populates="document")
+    notifications: Mapped[list[Notification]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
     history: Mapped[list[DocumentHistory]] = relationship(
-        back_populates="document", order_by="DocumentHistory.changed_at"
+        back_populates="document", order_by="DocumentHistory.changed_at",
+        cascade="all, delete-orphan",
     )
 
 
@@ -237,6 +241,7 @@ class RoutingRule(Base):
     )
     priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    target_position: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     company: Mapped[Company] = relationship(back_populates="routing_rules")
     target_user: Mapped[Optional[User]] = relationship(back_populates="routing_rules")

@@ -59,10 +59,20 @@ COMPANIES = [
 ]
 
 USERS_PER_COMPANY = [
-    {"username": "admin",     "password": "admin123",     "full_name": "Иванов Иван Иванович",       "role": UserRole.admin},
-    {"username": "operator",  "password": "operator123",  "full_name": "Петров Пётр Петрович",        "role": UserRole.operator},
-    {"username": "executor",  "password": "executor123",  "full_name": "Сидоров Сидор Сидорович",     "role": UserRole.executor},
+    {"username": "admin",       "password": "admin123",     "full_name": "Иванов Иван Иванович",       "role": UserRole.admin,    "position": "Генеральный директор"},
+    {"username": "operator",    "password": "operator123",  "full_name": "Петров Пётр Петрович",        "role": UserRole.operator, "position": "Оператор документооборота"},
+    {"username": "executor",    "password": "executor123",  "full_name": "Сидоров Сидор Сидорович",     "role": UserRole.executor, "position": "Главный бухгалтер"},
+    {"username": "executor2",   "password": "executor123",  "full_name": "Козлов Кирилл Кириллович",   "role": UserRole.executor, "position": "Юрист"},
+    {"username": "executor3",   "password": "executor123",  "full_name": "Николаев Никита Николаевич",  "role": UserRole.executor, "position": "Менеджер по логистике"},
 ]
+
+ROUTING_BY_DOC_TYPE = {
+    DocType.invoice: "Главный бухгалтер",
+    DocType.contract: "Юрист",
+    DocType.act: "Главный бухгалтер",
+    DocType.waybill: "Менеджер по логистике",
+    DocType.order: "Юрист",
+}
 
 
 async def seed():
@@ -95,6 +105,7 @@ async def seed():
                         password_hash=bcrypt_lib.hashpw(u["password"].encode(), bcrypt_lib.gensalt()).decode(),
                         full_name=u["full_name"],
                         role=u["role"],
+                        position=u["position"],
                     )
                     session.add(user)
                     created_users.append(user)
@@ -115,6 +126,7 @@ async def seed():
                         company_ogrn=company["ogrn"],
                         doc_type=doc_type,
                         target_role=UserRole.executor,
+                        target_position=ROUTING_BY_DOC_TYPE.get(doc_type),
                         priority=0,
                         is_active=True,
                     )
@@ -150,7 +162,7 @@ async def seed():
         all_rules = (await session.execute(select(RoutingRule))).scalars().all()
         print("\nRouting Rules:")
         for r in all_rules:
-            print(f"  {r.company_ogrn} | {r.doc_type.value:10s} -> {r.target_role.value:10s} (priority={r.priority}, active={r.is_active})")
+            print(f"  {r.company_ogrn} | {r.doc_type.value:10s} -> {r.target_role.value:10s} pos={r.target_position or '-':20s} (priority={r.priority}, active={r.is_active})")
 
         print("\n[seed] Done!")
 

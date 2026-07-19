@@ -2,7 +2,9 @@
 package main
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -23,6 +25,10 @@ var imageExtensions = map[string]bool{
 
 var pdfExtensions = map[string]bool{
 	".pdf": true,
+}
+
+var wordExtensions = map[string]bool{
+	".doc": true, ".docx": true,
 }
 
 var russianStopWords = map[string]bool{
@@ -96,6 +102,10 @@ func ExtractText(filePath string) string {
 
 	if pdfExtensions[ext] {
 		return extractPDFText(filePath)
+	}
+
+	if wordExtensions[ext] {
+		return extractWordText(filePath, ext)
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -198,6 +208,80 @@ func extractPDFText(filePath string) string {
 	text := strings.TrimSpace(allText.String())
 	log.Printf("[OCR] PDF extracted %d chars total from %s", len(text), filepath.Base(filePath))
 	return text
+}
+
+func extractWordText(filePath string, ext string) string {
+	if ext == ".docx" {
+		text := extractDocxText(filePath)
+		if text != "" {
+			return text
+		}
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		msg := fmt.Sprintf("[OCR] Word read error for %s: %v", filepath.Base(filePath), err)
+		log.Printf("[OCR] error: %s", msg)
+		return msg
+	}
+
+	maxBytes := 4096
+	if len(data) > maxBytes {
+		data = data[:maxBytes]
+	}
+
+	log.Printf("[OCR] Word file %s read as binary: %d bytes (full parsing not available)", filepath.Base(filePath), len(data))
+	return string(data)
+}
+
+func extractDocxText(filePath string) string {
+	r, err := zip.OpenReader(filePath)
+	if err != nil {
+		log.Printf("[OCR] cannot open .docx as zip: %v", err)
+		return ""
+	}
+	defer r.Close()
+
+	for _, f := range r.File {
+		if f.Name == "word/document.xml" {
+			rc, err := f.Open()
+			if err != nil {
+				log.Printf("[OCR] cannot open word/document.xml: %v", err)
+				return ""
+			}
+			defer rc.Close()
+
+			data, err := io.ReadAll(rc)
+			if err != nil {
+				log.Printf("[OCR] cannot read word/document.xml: %v", err)
+				return ""
+			}
+
+			xmlContent := string(data)
+			var text strings.Builder
+			inTag := false
+			for _, r := range xmlContent {
+				if r == '<' {
+					inTag = true
+					continue
+				}
+				if r == '>' {
+					inTag = false
+					continue
+				}
+				if !inTag {
+					text.WriteRune(r)
+				}
+			}
+
+			result := strings.TrimSpace(text.String())
+			log.Printf("[OCR] .docx extracted %d chars from word/document.xml", len(result))
+			return result
+		}
+	}
+
+	log.Printf("[OCR] .docx: word/document.xml not found, falling back to binary read")
+	return ""
 }
 
 func ExtractKeywords(text string) string {

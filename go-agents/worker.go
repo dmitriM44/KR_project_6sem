@@ -4,6 +4,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"math"
 	"math/rand"
 	"path/filepath"
 	"strings"
@@ -28,81 +29,91 @@ type ProcessedResult struct {
 	Keywords       string  `json:"keywords"`
 }
 
+type keywordWeight struct {
+	keyword string
+	weight  float64
+}
+
 var classificationRules = []struct {
-	keywords []string
 	docType  string
+	keywords []keywordWeight
 }{
 	{
-		[]string{
-			"счёт", "счет", "оплата", "сумма", "ндс", "ндс%",
-			"банковские реквизиты", "расчётный счёт", "р/с",
-			"исполнитель", "заказчик", "платёж", "платеж",
-			"invoice", "payment", "amount", "total", "vat",
+		docType: "invoice",
+		keywords: []keywordWeight{
+			{"счёт-фактура", 5}, {"счет-фактура", 5}, {"счёт фактура", 4}, {"счет фактура", 4},
+			{"счёт", 2}, {"счет", 2}, {"оплата", 1}, {"сумма", 2}, {"ндс", 3}, {"ндс%", 3},
+			{"банковские реквизиты", 2}, {"расчётный счёт", 2}, {"р/с", 2},
+			{"исполнитель", 1}, {"заказчик", 1}, {"платёж", 1}, {"платеж", 1},
+			{"к оплате", 3}, {"сумма к оплате", 4}, {"итого", 2},
+			{"invoice", 2}, {"payment", 1}, {"amount", 2}, {"total", 2}, {"vat", 2},
 		},
-		"invoice",
 	},
 	{
-		[]string{
-			"договор", "соглашение", "стороны", "обязательства",
-			"подпись", "печать", "срок действия", "предмет договора",
-			"заключить договор", "сторона а", "сторона б",
-			"contract", "agreement", "parties", "obligations", "terms",
+		docType: "contract",
+		keywords: []keywordWeight{
+			{"договор", 3}, {"соглашение", 2}, {"стороны", 1}, {"обязательства", 2},
+			{"подпись", 1}, {"печать", 1}, {"срок действия", 3}, {"предмет договора", 3},
+			{"заключить договор", 3}, {"сторона а", 2}, {"сторона б", 2},
+			{"срок действия договора", 4}, {"условия договора", 3},
+			{"contract", 2}, {"agreement", 2}, {"parties", 1}, {"obligations", 2}, {"terms", 1},
 		},
-		"contract",
 	},
 	{
-		[]string{
-			"акт", "выполненных работ", "услуг", "приёмка", "приемка",
-			"сдача-приёмка", "акт сверки", "подписано",
-			"act", "completed", "services", "accepted",
+		docType: "act",
+		keywords: []keywordWeight{
+			{"акт выполненных работ", 4}, {"акт оказанных услуг", 4},
+			{"акт", 2}, {"выполненных работ", 2}, {"услуг", 1},
+			{"приёмка", 2}, {"приемка", 2}, {"сдача-приёмка", 3},
+			{"акт сверки", 3}, {"подписано", 1},
+			{"act", 1}, {"completed", 1}, {"services", 1}, {"accepted", 1},
 		},
-		"act",
 	},
 	{
-		[]string{
-			"накладная", "товар", "транспортная", "груз",
-			"перевозка", "отправитель", "получатель", "маршрут",
-			"waybill", "cargo", "shipment", "transport", "sender",
+		docType: "waybill",
+		keywords: []keywordWeight{
+			{"товарная накладная", 4}, {"транспортная накладная", 4},
+			{"накладная", 2}, {"товар", 1}, {"транспортная", 2}, {"груз", 2},
+			{"перевозка", 2}, {"отправитель", 2}, {"получатель", 2}, {"маршрут", 2},
+			{"товарно-транспортная", 4}, {"ттн", 3},
+			{"waybill", 2}, {"cargo", 1}, {"shipment", 1}, {"transport", 1}, {"sender", 1},
 		},
-		"waybill",
 	},
 	{
-		[]string{
-			"приказ", "приказываю", "руководитель", "директор",
-			"утверждаю", "распоряжение", "поручение",
-			"order", "directive", "approve", "director",
+		docType: "order",
+		keywords: []keywordWeight{
+			{"приказываю", 4}, {"приказ", 3}, {"распоряжение", 2},
+			{"руководитель", 1}, {"директор", 1}, {"утверждаю", 1}, {"поручение", 2},
+			{"order", 1}, {"directive", 1}, {"approve", 1}, {"director", 1},
 		},
-		"order",
 	},
 }
 
 func classify(text string, filename string) (string, float64) {
 	lower := strings.ToLower(text)
-	scores := map[string]int{}
+	scores := map[string]float64{}
 
 	for _, rule := range classificationRules {
-		count := 0
+		var score float64
 		for _, kw := range rule.keywords {
-			if strings.Contains(lower, kw) {
-				count++
+			if strings.Contains(lower, kw.keyword) {
+				score += kw.weight
 			}
 		}
-		if count > 0 {
-			scores[rule.docType] = count
-		}
+		scores[rule.docType] = score
 	}
 
 	nameLower := strings.ToLower(filename)
 	for _, rule := range classificationRules {
 		for _, kw := range rule.keywords {
-			if strings.Contains(nameLower, kw) {
-				scores[rule.docType] += 1
+			if strings.Contains(nameLower, kw.keyword) {
+				scores[rule.docType] += kw.weight * 1.5
 			}
 		}
 	}
 
 	bestType := ""
-	bestScore := 0
+	var bestScore float64
 	for dt, score := range scores {
 		if score > bestScore {
 			bestScore = score
@@ -110,30 +121,11 @@ func classify(text string, filename string) (string, float64) {
 		}
 	}
 
-	if bestType == "" {
-		conf := 0.70 + rand.Float64()*0.15
-		return "other", conf
+	if bestType == "" || bestScore < 2 {
+		return "other", 0.70 + rand.Float64()*0.15
 	}
 
-	totalKeywords := 0
-	for _, rule := range classificationRules {
-		if rule.docType == bestType {
-			totalKeywords = len(rule.keywords)
-			break
-		}
-	}
-
-	conf := 0.80
-	if totalKeywords > 0 {
-		conf = float64(bestScore) / float64(totalKeywords)
-		if conf < 0.80 {
-			conf = 0.80
-		}
-		if conf > 0.99 {
-			conf = 0.99
-		}
-	}
-
+	conf := 0.80 + math.Min(bestScore/20.0, 0.19)
 	return bestType, conf
 }
 
@@ -153,23 +145,27 @@ func worker(id int, jobs <-chan DocumentJob, results chan<- ProcessedResult, db 
 		keywords := ExtractKeywords(ocrText)
 		log.Printf("[worker %d] keywords: %s", id, keywords)
 
-		executorID := ""
-		if db != nil && db.Conn != nil {
-			eid, err := db.GetRoutingRule(job.CompanyOgrn, docType)
+	executorID := ""
+	if db != nil && db.Conn != nil {
+		eid, err := db.GetRoutingRule(job.CompanyOgrn, docType)
+		if err != nil {
+			log.Printf("[worker %d] routing error: %v, trying fallback", id, err)
+		}
+		if eid != "" {
+			executorID = eid
+			log.Printf("[worker %d] routing: doc_type=%s, rule_found=true, executor_id=%s", id, docType, executorID)
+		} else {
+			eid, err = db.GetFirstExecutorByRole(job.CompanyOgrn, "executor")
 			if err != nil {
-				log.Printf("[worker %d] routing error: %v, trying fallback", id, err)
-			}
-			if eid != "" {
-				executorID = eid
+				log.Printf("[worker %d] fallback executor error: %v", id, err)
 			} else {
-				eid, err = db.GetFirstExecutorByRole(job.CompanyOgrn, "executor")
-				if err != nil {
-					log.Printf("[worker %d] fallback executor error: %v", id, err)
-				} else {
-					executorID = eid
-				}
+				executorID = eid
+				log.Printf("[worker %d] routing: doc_type=%s, rule_found=false, fallback_executor_id=%s", id, docType, executorID)
 			}
 		}
+	} else {
+		log.Printf("[worker %d] routing: DB not connected, executor will be assigned by Python worker", id)
+	}
 
 		if executorID == "" {
 			log.Printf("[worker %d] WARNING: no executor found for company %s", id, job.CompanyOgrn)
@@ -209,9 +205,6 @@ func StartWorkerPool(nc *nats.Conn, numWorkers int, db *RouterDB) {
 			if err := nc.Publish("document.processed", payload); err != nil {
 				log.Printf("[pool] publish document.processed error: %v", err)
 			}
-			if err := nc.Publish("docs.classified", payload); err != nil {
-				log.Printf("[pool] publish docs.classified error: %v", err)
-			}
 			log.Printf("[pool] publish OK for doc %s", res.DocumentID)
 		}
 	}()
@@ -236,12 +229,5 @@ func StartWorkerPool(nc *nats.Conn, numWorkers int, db *RouterDB) {
 		log.Printf("[pool] subscribe document.uploaded error: %v", err)
 	} else {
 		log.Printf("[pool] subscribed to %s", sub1.Subject)
-	}
-
-	sub2, err := nc.Subscribe("docs.process", handleMsg)
-	if err != nil {
-		log.Printf("[pool] subscribe docs.process error: %v", err)
-	} else {
-		log.Printf("[pool] subscribed to %s", sub2.Subject)
 	}
 }

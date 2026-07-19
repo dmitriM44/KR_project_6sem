@@ -16,6 +16,7 @@ from .models import (
     DocumentStatus,
     Notification,
     NotificationType,
+    RoutingRule,
     User,
     UserRole,
 )
@@ -44,6 +45,10 @@ async def _handle_classification(msg: nats.Msg) -> None:
                 logger.warning("[worker] Document %s not found", doc_id)
                 return
 
+            if doc.status != DocumentStatus.pending:
+                logger.info("[worker] Document %s already processed (status=%s), skipping", doc_id, doc.status.value)
+                return
+
             old_status = doc.status.value
 
             if doc_type_str:
@@ -53,6 +58,50 @@ async def _handle_classification(msg: nats.Msg) -> None:
             if keywords:
                 doc.keywords = keywords
 
+            if not doc.executor_id and doc.doc_type:
+                executor_id = None
+                rule_result = await session.execute(
+                    select(RoutingRule)
+                    .where(
+                        RoutingRule.company_ogrn == doc.company_ogrn,
+                        RoutingRule.doc_type == doc.doc_type,
+                        RoutingRule.is_active == True,
+                    )
+                    .order_by(RoutingRule.priority.desc())
+                )
+                rule = rule_result.scalar_one_or_none()
+                if rule:
+                    if rule.target_user_id:
+                        executor_id = rule.target_user_id
+                    elif rule.target_position:
+                        pos_result = await session.execute(
+                            select(User).where(
+                                User.company_ogrn == doc.company_ogrn,
+                                User.role == UserRole.executor,
+                                User.position == rule.target_position,
+                                User.is_active == True,
+                            )
+                        )
+                        pos_user = pos_result.scalar_one_or_none()
+                        if pos_user:
+                            executor_id = pos_user.id
+
+                if executor_id is None:
+                    fallback_result = await session.execute(
+                        select(User).where(
+                            User.company_ogrn == doc.company_ogrn,
+                            User.role == UserRole.executor,
+                            User.is_active == True,
+                        )
+                    )
+                    fallback_user = fallback_result.scalar_one_or_none()
+                    if fallback_user:
+                        executor_id = fallback_user.id
+
+                if executor_id:
+                    doc.executor_id = executor_id
+                    logger.info("[worker] Fallback routing assigned executor %s for doc %s", executor_id, doc_id)
+
             doc.processed_at = datetime.now(timezone.utc)
             doc.status = DocumentStatus.awaiting_signature
 
@@ -61,7 +110,7 @@ async def _handle_classification(msg: nats.Msg) -> None:
                 changed_by=doc.executor_id or doc.uploader_id,
                 old_status=old_status,
                 new_status="awaiting_signature",
-                comment="Processed by Go agent",
+                comment="Обработано Go-агентом",
             )
             session.add(history)
 
@@ -70,7 +119,7 @@ async def _handle_classification(msg: nats.Msg) -> None:
                     user_id=doc.executor_id,
                     document_id=doc.id,
                     type=NotificationType.assigned,
-                    message=f"Document processed and assigned to you: {doc.original_filename}",
+                    message=f"Документ обработан и назначен на вас: {doc.original_filename}",
                 )
                 session.add(notif)
 
@@ -83,5 +132,4 @@ async def _handle_classification(msg: nats.Msg) -> None:
 
 async def start_classifier_listener(nc: nats.NATS) -> None:
     await nc.subscribe("document.processed", cb=_handle_classification)
-    await nc.subscribe("docs.classified", cb=_handle_classification)
-    logger.info("[worker] Subscribed to 'document.processed' and 'docs.classified'")
+    logger.info("[worker] Subscribed to 'document.processed'")

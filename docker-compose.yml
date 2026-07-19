@@ -58,6 +58,17 @@ services:
       - docflow-net
     restart: on-failure:5
 
+  frontend:
+    build: ./frontend
+    container_name: docflow-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - docflow-net
+    restart: unless-stopped
+
 volumes:
   pgdata:
   uploads:

@@ -8,12 +8,11 @@ from contextlib import asynccontextmanager
 import nats as nats_lib
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
 
 from .api.auth import router as auth_router
 from .api.documents import router as documents_router
 from .api.notifications import router as notifications_router
+from .api.users import router as users_router
 from .config import settings
 from .database import Base, engine
 from .worker import start_classifier_listener
@@ -67,16 +66,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(documents_router)
 app.include_router(notifications_router)
-
-_static_dir = os.path.join(os.path.dirname(__file__), "static")
-app.mount("/static", StaticFiles(directory=_static_dir), name="static")
-
-
-@app.get("/", response_class=HTMLResponse)
-async def root():
-    index_path = os.path.join(_static_dir, "index.html")
-    with open(index_path, encoding="utf-8") as f:
-        return HTMLResponse(content=f.read())
+app.include_router(users_router)
 
 
 @app.get("/health")

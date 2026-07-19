@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,9 +39,25 @@ ALLOWED_MIME_TYPES = {
     "image/png",
     "image/jpeg",
     "text/plain",
+    "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+
+ROLE_LABELS_RU = {
+    "admin": "Администратор",
+    "operator": "Оператор",
+    "executor": "Исполнитель",
+}
+
+
+async def _resolve_user_names(db: AsyncSession, user_ids: list) -> dict:
+    if not user_ids:
+        return {}
+    unique_ids = list(set(user_ids))
+    result = await db.execute(select(User).where(User.id.in_(unique_ids)))
+    users = result.scalars().all()
+    return {str(u.id): u for u in users}
 
 
 def _get_nats_client():
@@ -68,18 +85,18 @@ async def upload_document(
 ):
     if file.content_type and file.content_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(
-            status_code=400, detail=f"MIME type '{file.content_type}' not allowed"
+            status_code=400, detail=f"Тип MIME '{file.content_type}' не допущен"
         )
 
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
+        raise HTTPException(status_code=400, detail="Файл слишком большой (макс. 10 МБ)")
 
     company_dir = os.path.join(settings.upload_dir, current_user.company_ogrn)
     os.makedirs(company_dir, exist_ok=True)
 
     unique_name = f"{uuid.uuid4()}_{file.filename}"
-    file_path = os.path.join(company_dir, unique_name)
+    file_path = os.path.abspath(os.path.join(company_dir, unique_name))
 
     with open(file_path, "wb") as f:
         f.write(content)
@@ -107,7 +124,6 @@ async def upload_document(
             }
         ).encode()
         await nc.publish("document.uploaded", payload)
-        await nc.publish("docs.process", payload)
 
     stmt = select(User).where(
         User.company_ogrn == current_user.company_ogrn,
@@ -122,7 +138,7 @@ async def upload_document(
             user_id=recipient.id,
             document_id=doc.id,
             type=NotificationType.uploaded,
-            message=f"New document uploaded: {file.filename}",
+            message=f"Загружен новый документ: {file.filename}",
         )
         db.add(notif)
     await db.commit()
@@ -150,6 +166,13 @@ async def list_documents(
     result = await db.execute(stmt)
     docs = result.scalars().all()
 
+    user_ids = []
+    for d in docs:
+        if d.executor_id:
+            user_ids.append(d.executor_id)
+        user_ids.append(d.uploader_id)
+    users_map = await _resolve_user_names(db, user_ids)
+
     return PaginatedResponse(
         items=[
             {
@@ -158,6 +181,8 @@ async def list_documents(
                 "doc_type": d.doc_type.value if d.doc_type else None,
                 "status": d.status.value,
                 "executor_id": str(d.executor_id) if d.executor_id else None,
+                "executor_name": f"{users_map[str(d.executor_id)].position} — {users_map[str(d.executor_id)].full_name}" if d.executor_id and str(d.executor_id) in users_map else None,
+                "uploader_name": users_map[str(d.uploader_id)].full_name if str(d.uploader_id) in users_map else None,
                 "uploaded_at": d.uploaded_at.isoformat(),
             }
             for d in docs
@@ -186,13 +211,19 @@ async def get_document(
         current_user.role == UserRole.executor
         and doc.executor_id != current_user.id
     ):
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    executor_user = await db.get(User, doc.executor_id) if doc.executor_id else None
+    uploader_user = await db.get(User, doc.uploader_id)
 
     return {
         "id": str(doc.id),
         "company_ogrn": doc.company_ogrn,
         "uploader_id": str(doc.uploader_id),
+        "uploader_name": uploader_user.full_name if uploader_user else None,
         "executor_id": str(doc.executor_id) if doc.executor_id else None,
+        "executor_name": executor_user.full_name if executor_user else None,
+        "executor_position": executor_user.position if executor_user else None,
         "original_filename": doc.original_filename,
         "file_path": doc.file_path,
         "file_size": doc.file_size,
@@ -217,30 +248,20 @@ async def delete_document(
 ):
     doc = await db.get(Document, doc_id)
     if doc is None:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
     if doc.company_ogrn != current_user.company_ogrn:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
     if doc.status == DocumentStatus.signed:
-        raise HTTPException(status_code=400, detail="Cannot delete signed document")
-
-    old_status = doc.status.value
+        raise HTTPException(status_code=400, detail="Нельзя удалить подписанный документ")
 
     if doc.file_path:
         try:
             os.remove(doc.file_path)
-        except FileNotFoundError:
-            pass
+        except OSError:
+            logger.warning("Could not delete file: %s", doc.file_path)
 
-    history = DocumentHistory(
-        document_id=doc.id,
-        changed_by=current_user.id,
-        old_status=old_status,
-        new_status="deleted",
-        comment="Document deleted by admin",
-    )
-    db.add(history)
     await db.delete(doc)
     await db.commit()
 
@@ -258,10 +279,10 @@ async def update_status(
 
     doc = await db.get(Document, doc_id)
     if doc is None:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
     if doc.company_ogrn != current_user.company_ogrn:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
     old_status = doc.status.value
 
@@ -269,13 +290,13 @@ async def update_status(
         if current_user.role not in (UserRole.admin, UserRole.operator):
             raise HTTPException(
                 status_code=403,
-                detail="Only admin or operator can advance to awaiting_signature",
+                detail="Только администратор или оператор могут перевести на подпись",
             )
 
         if doc.status != DocumentStatus.pending:
             raise HTTPException(
                 status_code=400,
-                detail=f"Cannot transition from '{old_status}' to 'awaiting_signature'",
+                detail=f"Недопустимый переход статуса с «{old_status}» на «awaiting_signature»",
             )
 
         executor_id = None
@@ -290,8 +311,21 @@ async def update_status(
                 .order_by(RoutingRule.priority.desc())
             )
             rule = result.scalar_one_or_none()
-            if rule and rule.target_user_id:
-                executor_id = rule.target_user_id
+            if rule:
+                if rule.target_user_id:
+                    executor_id = rule.target_user_id
+                elif rule.target_position:
+                    pos_result = await db.execute(
+                        select(User).where(
+                            User.company_ogrn == current_user.company_ogrn,
+                            User.role == UserRole.executor,
+                            User.position == rule.target_position,
+                            User.is_active == True,
+                        )
+                    )
+                    pos_user = pos_result.scalar_one_or_none()
+                    if pos_user:
+                        executor_id = pos_user.id
 
         if executor_id is None:
             result = await db.execute(
@@ -313,26 +347,26 @@ async def update_status(
                 user_id=executor_id,
                 document_id=doc.id,
                 type=NotificationType.assigned,
-                message=f"You have been assigned document: {doc.original_filename}",
+                message=f"Вам назначен документ: {doc.original_filename}",
             )
             db.add(notif)
 
     elif new_status == DocumentStatus.signed:
         if current_user.role != UserRole.executor:
             raise HTTPException(
-                status_code=403, detail="Only executor can sign documents"
+                status_code=403, detail="Только исполнитель может подписать документ"
             )
 
         if doc.status != DocumentStatus.awaiting_signature:
             raise HTTPException(
                 status_code=400,
-                detail=f"Cannot transition from '{old_status}' to 'signed'",
+                detail=f"Недопустимый переход статуса с «{old_status}» на «signed»",
             )
 
         if doc.executor_id != current_user.id:
             raise HTTPException(
                 status_code=403,
-                detail="You are not the executor of this document",
+                detail="Вы не назначены на этот документ",
             )
 
         doc.status = DocumentStatus.signed
@@ -343,7 +377,7 @@ async def update_status(
             user_id=doc.uploader_id,
             document_id=doc.id,
             type=NotificationType.signed,
-            message=f"Document has been signed: {doc.original_filename}",
+            message=f"Документ подписан: {doc.original_filename}",
         )
         db.add(notif)
 
@@ -356,7 +390,7 @@ async def update_status(
     db.add(history)
     await db.commit()
 
-    return {"message": "Status updated", "new_status": doc.status.value}
+    return {"message": "Статус обновлён", "new_status": doc.status.value}
 
 
 @router.patch("/documents/{doc_id}/reassign")
@@ -370,13 +404,13 @@ async def reassign_document(
 
     doc = await db.get(Document, doc_id)
     if doc is None:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
     if doc.company_ogrn != current_user.company_ogrn:
-        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
     if doc.status == DocumentStatus.signed:
-        raise HTTPException(status_code=400, detail="Cannot reassign signed document")
+        raise HTTPException(status_code=400, detail="Нельзя переназначить подписанный документ")
 
     doc.executor_id = new_executor_id
 
@@ -384,7 +418,7 @@ async def reassign_document(
         user_id=new_executor_id,
         document_id=doc.id,
         type=NotificationType.reassigned,
-        message=f"Document has been reassigned to you: {doc.original_filename}",
+        message=f"Документ переназначен на вас: {doc.original_filename}",
     )
     db.add(notif)
 
@@ -393,9 +427,90 @@ async def reassign_document(
         changed_by=current_user.id,
         old_status=doc.status.value,
         new_status=doc.status.value,
-        comment="Reassigned by operator",
+        comment="Переназначен оператором",
     )
     db.add(history)
     await db.commit()
 
-    return {"message": "Document reassigned", "executor_id": str(new_executor_id)}
+    return {"message": "Документ переназначен", "executor_id": str(new_executor_id)}
+
+
+@router.get("/documents/{doc_id}/download")
+async def download_document(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    doc = await db.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    if doc.company_ogrn != current_user.company_ogrn:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    if (
+        current_user.role == UserRole.executor
+        and doc.executor_id != current_user.id
+    ):
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    logger.info("Download request for doc %s, file_path: %s, exists=%s",
+                doc_id, doc.file_path, os.path.exists(doc.file_path) if doc.file_path else False)
+
+    if not doc.file_path or not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=404, detail="Файл не найден на диске")
+
+    return FileResponse(
+        path=doc.file_path,
+        filename=doc.original_filename,
+        media_type=doc.mime_type,
+        content_disposition_type="inline",
+    )
+
+
+@router.get("/documents/{doc_id}/history")
+async def get_document_history(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    doc = await db.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    if doc.company_ogrn != current_user.company_ogrn:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    if (
+        current_user.role == UserRole.executor
+        and doc.executor_id != current_user.id
+    ):
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    result = await db.execute(
+        select(DocumentHistory)
+        .where(DocumentHistory.document_id == doc_id)
+        .order_by(DocumentHistory.changed_at.desc())
+    )
+    entries = result.scalars().all()
+
+    user_ids = [e.changed_by for e in entries]
+    users_map = await _resolve_user_names(db, user_ids)
+
+    history = []
+    for entry in entries:
+        if entry.old_status == entry.new_status and not entry.comment:
+            continue
+
+        changed_by_user = users_map.get(str(entry.changed_by))
+        history.append({
+            "id": str(entry.id),
+            "old_status": entry.old_status,
+            "new_status": entry.new_status,
+            "comment": entry.comment,
+            "changed_by": str(entry.changed_by),
+            "changed_by_name": changed_by_user.full_name if changed_by_user else "Неизвестно",
+            "changed_at": entry.changed_at.isoformat(),
+        })
+
+    return history

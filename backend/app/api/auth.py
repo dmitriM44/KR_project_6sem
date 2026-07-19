@@ -30,6 +30,7 @@ class UserMeResponse(BaseModel):
     username: str
     full_name: str
     role: str
+    position: str
     company_ogrn: str
 
 
@@ -43,7 +44,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     )
     company = result.scalar_one_or_none()
     if company is None:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="Неверные учётные данные")
 
     result = await db.execute(
         select(User).where(
@@ -53,10 +54,10 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     )
     user = result.scalar_one_or_none()
     if user is None or not verify_password(body.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="Неверные учётные данные")
 
     if not user.is_active:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="Неверные учётные данные")
 
     token = create_access_token(
         data={
@@ -75,5 +76,6 @@ async def me(current_user: User = Depends(get_current_user)):
         username=current_user.username,
         full_name=current_user.full_name,
         role=current_user.role.value,
+        position=current_user.position,
         company_ogrn=current_user.company_ogrn,
     )

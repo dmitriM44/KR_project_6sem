@@ -36,6 +36,7 @@ async def app_client(mock_nc):
         password_hash="unused",
         full_name="Test Admin",
         role=UserRole.admin,
+        position="Генеральный директор",
         is_active=True,
     )
     session.add(test_user)
