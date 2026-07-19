@@ -405,13 +405,16 @@ async def test_status_transition_invalid_from(app_client):
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_download_document(app_client):
-    """GET /documents/{id}/download returns the file"""
+    """GET /documents/{id}/download?token=... returns the file"""
+    from app.auth import create_access_token
+
     with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
         f.write(b"hello world")
         tmp_path = f.name
 
     session = FakeSession()
     admin = _make_user(UserRole.admin, "admin")
+    session.add(admin)
     doc = Document(
         id=uuid.uuid4(),
         company_ogrn="1027700132195",
@@ -425,21 +428,18 @@ async def test_download_document(app_client):
     session.add(doc)
 
     from app.database import get_db
-    from app.dependencies import get_current_user
     from app.main import app
 
     async def override_get_db():
         yield session
 
-    async def override_get_current_user():
-        return admin
-
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_current_user] = override_get_current_user
+
+    token = create_access_token({"sub": str(admin.id)})
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            resp = await client.get(f"/documents/{doc.id}/download")
+            resp = await client.get(f"/documents/{doc.id}/download", params={"token": token})
         assert resp.status_code == 200
         assert resp.text == "hello world"
     finally:
@@ -448,11 +448,29 @@ async def test_download_document(app_client):
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_download_document_not_found(app_client):
+async def test_download_document_not_found():
     """GET /documents/{id}/download returns 404 for non-existent doc"""
+    from app.auth import create_access_token
+    from app.database import get_db
+    from app.main import app
+
     fake_id = "00000000-0000-0000-0000-000000000000"
-    resp = await app_client.get(f"/documents/{fake_id}/download")
-    assert resp.status_code == 404
+    session = FakeSession()
+    admin = _make_user(UserRole.admin, "admin")
+    session.add(admin)
+
+    async def override_get_db():
+        yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    token = create_access_token({"sub": str(admin.id)})
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(f"/documents/{fake_id}/download", params={"token": token})
+        assert resp.status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 # ── History tests ──────────────────────────────────────────────────

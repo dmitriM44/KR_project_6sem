@@ -438,9 +438,37 @@ async def reassign_document(
 @router.get("/documents/{doc_id}/download")
 async def download_document(
     doc_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    token: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
+    credentials_exception = HTTPException(
+        status_code=401, detail="Требуется авторизация",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+    if not token:
+        raise credentials_exception
+
+    from ..auth import decode_access_token
+
+    payload = decode_access_token(token)
+    if payload is None:
+        raise credentials_exception
+
+    user_id_str = payload.get("sub")
+    if user_id_str is None:
+        raise credentials_exception
+
+    try:
+        uid = uuid.UUID(user_id_str)
+    except ValueError:
+        raise credentials_exception
+
+    result = await db.execute(select(User).where(User.id == uid))
+    current_user = result.scalar_one_or_none()
+    if current_user is None or not current_user.is_active:
+        raise credentials_exception
+
     doc = await db.get(Document, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Документ не найден")

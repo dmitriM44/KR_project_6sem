@@ -89,6 +89,28 @@ export function DocumentPage() {
   const canReassign = user?.role === 'operator' && doc.status !== 'signed'
   const canDelete = user?.role === 'admin' && doc.status !== 'signed'
 
+  const authToken = localStorage.getItem('token') || ''
+
+  const handleDownload = async () => {
+    try {
+      const res = await fetch(`/api/documents/${id}/download?token=${encodeURIComponent(authToken)}`)
+      if (!res.ok) {
+        throw new Error(`Ошибка ${res.status}`)
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = doc.original_filename
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+    } catch (err: any) {
+      setError(err.message || 'Ошибка скачивания')
+    }
+  }
+
   return (
     <div>
       <div className="flex items-center gap-3 mb-6">
@@ -163,8 +185,8 @@ export function DocumentPage() {
           <h2 className="font-semibold text-lg mb-3">Действия</h2>
           <div className="space-y-2">
             <a
-              href={`/api/documents/${id}/download`}
-              download={doc.original_filename}
+              href="#"
+              onClick={(e) => { e.preventDefault(); handleDownload() }}
               className="block w-full text-center bg-gray-100 text-gray-700 py-2 rounded text-sm hover:bg-gray-200"
             >
               Скачать файл
@@ -212,7 +234,7 @@ export function DocumentPage() {
         <div className="mt-6 bg-white rounded-lg border p-5">
           <h2 className="font-semibold text-lg mb-3">Предпросмотр</h2>
           <img
-            src={`/api/documents/${id}/download`}
+            src={`/api/documents/${id}/download?token=${encodeURIComponent(authToken)}`}
             alt={doc.original_filename}
             className="max-h-96 rounded border"
           />
@@ -223,7 +245,7 @@ export function DocumentPage() {
         <div className="mt-6 bg-white rounded-lg border p-5">
           <h2 className="font-semibold text-lg mb-3">Предпросмотр</h2>
           <iframe
-            src={`/api/documents/${id}/download`}
+            src={`/api/documents/${id}/download?token=${encodeURIComponent(authToken)}`}
             className="w-full h-[600px] rounded border"
             title={doc.original_filename}
           />

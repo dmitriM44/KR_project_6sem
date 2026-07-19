@@ -184,6 +184,14 @@ func TestExtractKeywords_Empty(t *testing.T) {
 	}
 }
 
+func TestExtractKeywords_Garbage(t *testing.T) {
+	garbage := "xml, rels, word, 6kk, yӛ, dxcu, content, types, mtp6j, 茯, nħ, bʜ, q6w, d7dz"
+	keywords := ExtractKeywords(garbage)
+	if keywords != "" {
+		t.Errorf("expected empty keywords for garbage input, got '%s'", keywords)
+	}
+}
+
 func TestExtractText_ImageFallback(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "test-*.png")
 	if err != nil {
@@ -239,8 +247,8 @@ func TestExtractText_DOCX(t *testing.T) {
 	tmpFile.Close()
 
 	text := ExtractText(tmpFile.Name())
-	if text == "" {
-		t.Fatal("expected non-empty text for docx fallback")
+	if text != "" {
+		t.Errorf("expected empty text for invalid docx, got: %s", text)
 	}
 }
 
@@ -255,7 +263,7 @@ func TestExtractText_DOC(t *testing.T) {
 
 	text := ExtractText(tmpFile.Name())
 	if text == "" {
-		t.Fatal("expected non-empty text for doc fallback")
+		t.Fatal("expected non-empty text for .doc fallback")
 	}
 }
 

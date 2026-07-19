@@ -3,6 +3,7 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log"
@@ -86,6 +87,7 @@ var englishStopWords = map[string]bool{
 	"does": true, "done": true, "am": true, "here": true, "where": true,
 	"why": true, "very": true, "much": true, "such": true, "more": true,
 	"most": true, "may": true, "must": true, "shall": true, "should": true,
+	"xml": true, "rels": true, "content": true, "types": true,
 }
 
 func ExtractText(filePath string) string {
@@ -216,6 +218,8 @@ func extractWordText(filePath string, ext string) string {
 		if text != "" {
 			return text
 		}
+		log.Printf("[OCR] .docx text extraction failed or empty, returning empty (no binary fallback)")
+		return ""
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -230,7 +234,7 @@ func extractWordText(filePath string, ext string) string {
 		data = data[:maxBytes]
 	}
 
-	log.Printf("[OCR] Word file %s read as binary: %d bytes (full parsing not available)", filepath.Base(filePath), len(data))
+	log.Printf("[OCR] .doc binary read %s: %d bytes (no parser available)", filepath.Base(filePath), len(data))
 	return string(data)
 }
 
@@ -243,45 +247,86 @@ func extractDocxText(filePath string) string {
 	defer r.Close()
 
 	for _, f := range r.File {
-		if f.Name == "word/document.xml" {
-			rc, err := f.Open()
-			if err != nil {
-				log.Printf("[OCR] cannot open word/document.xml: %v", err)
-				return ""
+		if f.Name == "word/document.xml" || f.Name == "word/Document.xml" {
+			text := extractDocxXmlProper(f)
+			if text != "" {
+				return text
 			}
-			defer rc.Close()
-
-			data, err := io.ReadAll(rc)
-			if err != nil {
-				log.Printf("[OCR] cannot read word/document.xml: %v", err)
-				return ""
-			}
-
-			xmlContent := string(data)
-			var text strings.Builder
-			inTag := false
-			for _, r := range xmlContent {
-				if r == '<' {
-					inTag = true
-					continue
-				}
-				if r == '>' {
-					inTag = false
-					continue
-				}
-				if !inTag {
-					text.WriteRune(r)
-				}
-			}
-
-			result := strings.TrimSpace(text.String())
-			log.Printf("[OCR] .docx extracted %d chars from word/document.xml", len(result))
-			return result
 		}
 	}
 
-	log.Printf("[OCR] .docx: word/document.xml not found, falling back to binary read")
+	log.Printf("[OCR] .docx: word/document.xml not found or empty")
 	return ""
+}
+
+func extractDocxXmlProper(f *zip.File) string {
+	rc, err := f.Open()
+	if err != nil {
+		log.Printf("[OCR] cannot open %s: %v", f.Name, err)
+		return ""
+	}
+	defer rc.Close()
+
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		log.Printf("[OCR] cannot read %s: %v", f.Name, err)
+		return ""
+	}
+
+	decoder := xml.NewDecoder(strings.NewReader(string(data)))
+	var textParts []string
+	depth := 0
+
+	for {
+		tok, err := decoder.Token()
+		if err != nil {
+			break
+		}
+
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if t.Name.Local == "t" {
+				var content string
+				if err := decoder.DecodeElement(&content, &t); err == nil {
+					content = strings.TrimSpace(content)
+					if content != "" {
+						textParts = append(textParts, content)
+					}
+				}
+				depth--
+			}
+		case xml.EndElement:
+			if depth > 0 {
+				depth--
+			}
+		case xml.CharData:
+		}
+	}
+
+	result := strings.Join(textParts, " ")
+	result = strings.TrimSpace(result)
+	log.Printf("[OCR] .docx extracted %d chars from %s", len(result), f.Name)
+	return result
+}
+
+func isLetterRU(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'а' && r <= 'я') || r == 'ё' || r == 'Ё'
+}
+
+func isValidKeyword(word string) bool {
+	if len(word) < 3 || len(word) > 50 {
+		return false
+	}
+	for i, r := range word {
+		if i == 0 && unicode.IsDigit(r) {
+			return false
+		}
+		if !isLetterRU(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func ExtractKeywords(text string) string {
@@ -296,7 +341,7 @@ func ExtractKeywords(text string) string {
 		} else {
 			if current.Len() > 0 {
 				word := current.String()
-				if len(word) > 2 && !russianStopWords[word] && !englishStopWords[word] {
+				if isValidKeyword(word) && !russianStopWords[word] && !englishStopWords[word] {
 					words = append(words, word)
 				}
 				current.Reset()
@@ -305,9 +350,14 @@ func ExtractKeywords(text string) string {
 	}
 	if current.Len() > 0 {
 		word := current.String()
-		if len(word) > 2 && !russianStopWords[word] && !englishStopWords[word] {
+		if isValidKeyword(word) && !russianStopWords[word] && !englishStopWords[word] {
 			words = append(words, word)
 		}
+	}
+
+	if len(words) < 3 {
+		log.Printf("[OCR] keyword validation: only %d valid words found, returning empty", len(words))
+		return ""
 	}
 
 	freq := map[string]int{}
