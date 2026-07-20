@@ -19,3 +19,7 @@ python-jose[cryptography]
 # Tests
 pytest
 pytest-asyncio
+pytest-cov
+pytest-json-report
+# Performance
+psutil

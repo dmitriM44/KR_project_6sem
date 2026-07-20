@@ -8,11 +8,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type RouterDB struct {
+type Querier interface {
+	GetRoutingRule(ctx context.Context, companyOgrn string, docType string) (string, error)
+	GetFirstExecutorByRole(ctx context.Context, companyOgrn string, role string) (string, error)
+	Close()
+}
+
+type PgQuerier struct {
 	Conn *pgxpool.Pool
 }
 
-func NewRouterDB(databaseURL string) (*RouterDB, error) {
+func NewRouterDB(databaseURL string) (*PgQuerier, error) {
 	pool, err := pgxpool.New(context.Background(), databaseURL)
 	if err != nil {
 		return nil, err
@@ -23,21 +29,21 @@ func NewRouterDB(databaseURL string) (*RouterDB, error) {
 	}
 
 	log.Println("[db] connected to PostgreSQL")
-	return &RouterDB{Conn: pool}, nil
+	return &PgQuerier{Conn: pool}, nil
 }
 
-func (db *RouterDB) Close() {
+func (db *PgQuerier) Close() {
 	if db.Conn != nil {
 		db.Conn.Close()
 	}
 }
 
-func (db *RouterDB) GetRoutingRule(companyOgrn string, docType string) (string, error) {
+func (db *PgQuerier) GetRoutingRule(ctx context.Context, companyOgrn string, docType string) (string, error) {
 	var targetUserID *string
 	var targetRole string
 	var targetPosition *string
 
-	err := db.Conn.QueryRow(context.Background(),
+	err := db.Conn.QueryRow(ctx,
 		`SELECT target_user_id, target_role, target_position
 		 FROM routing_rules
 		 WHERE company_ogrn = $1
@@ -57,23 +63,23 @@ func (db *RouterDB) GetRoutingRule(companyOgrn string, docType string) (string, 
 	}
 
 	if targetPosition != nil && *targetPosition != "" {
-		userID, err := db.GetExecutorByPosition(companyOgrn, *targetPosition)
+		userID, err := db.getExecutorByPosition(ctx, companyOgrn, *targetPosition)
 		if err == nil && userID != "" {
 			return userID, nil
 		}
 	}
 
 	if targetRole != "" {
-		return db.GetFirstExecutorByRole(companyOgrn, targetRole)
+		return db.GetFirstExecutorByRole(ctx, companyOgrn, targetRole)
 	}
 
 	return "", nil
 }
 
-func (db *RouterDB) GetExecutorByPosition(companyOgrn string, position string) (string, error) {
+func (db *PgQuerier) getExecutorByPosition(ctx context.Context, companyOgrn string, position string) (string, error) {
 	var userID string
 
-	err := db.Conn.QueryRow(context.Background(),
+	err := db.Conn.QueryRow(ctx,
 		`SELECT id
 		 FROM users
 		 WHERE company_ogrn = $1
@@ -91,10 +97,10 @@ func (db *RouterDB) GetExecutorByPosition(companyOgrn string, position string) (
 	return userID, nil
 }
 
-func (db *RouterDB) GetFirstExecutorByRole(companyOgrn string, role string) (string, error) {
+func (db *PgQuerier) GetFirstExecutorByRole(ctx context.Context, companyOgrn string, role string) (string, error) {
 	var userID string
 
-	err := db.Conn.QueryRow(context.Background(),
+	err := db.Conn.QueryRow(ctx,
 		`SELECT id
 		 FROM users
 		 WHERE company_ogrn = $1

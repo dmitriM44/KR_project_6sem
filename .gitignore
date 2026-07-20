@@ -4,13 +4,11 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
-.env
 *.sqlite3
 
 # Go
 *.exe
 *.test
-*.out
 vendor/
 go.work
 go.work.sum
@@ -39,10 +37,20 @@ Thumbs.db
 *.key
 secrets/
 
-#Files
-*.pdf
-*.doc
-*.docx
-*.png
-*.jpg
-*.txt
+# Coverage artifacts
+*.out
+coverage/
+htmlcov/
+.coverage
+coverage.xml
+coverage_report.md
+coverage.html
+
+# Pytest
+.pytest_cache/
+
+# Env (secrets)
+.env
+
+# Go binary
+go-agents/go-agents.exe

@@ -2,10 +2,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 
 	"github.com/gin-gonic/gin"
 	"github.com/nats-io/nats.go"
@@ -25,7 +29,7 @@ func main() {
 
 	fmt.Println("[main] Connected to NATS, starting worker pool...")
 
-	var db *RouterDB
+	var db *PgQuerier
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		databaseURL = "postgresql://docflow:docflow@postgres:5432/docflow"
@@ -39,7 +43,14 @@ func main() {
 		defer db.Close()
 	}
 
-	go StartWorkerPool(nc, 3, db)
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancel(context.Background())
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		StartWorkerPool(ctx, nc, 3, db)
+	}()
 
 	r := gin.Default()
 
@@ -56,7 +67,32 @@ func main() {
 		})
 	})
 
-	if err := r.Run(":8080"); err != nil {
-		log.Fatalf("Failed to start server: %v", err)
+	srv := &http.Server{
+		Addr:    ":8080",
+		Handler: r,
 	}
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Failed to start server: %v", err)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	log.Println("[main] Shutting down gracefully...")
+
+	cancel()
+
+	nc.Close()
+
+	if db != nil {
+		db.Close()
+	}
+
+	wg.Wait()
+
+	log.Println("[main] Shutdown complete")
 }

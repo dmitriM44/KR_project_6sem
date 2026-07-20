@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"math"
@@ -129,8 +130,16 @@ func classify(text string, filename string) (string, float64) {
 	return bestType, conf
 }
 
-func worker(id int, jobs <-chan DocumentJob, results chan<- ProcessedResult, db *RouterDB) {
-	for job := range jobs {
+func worker(ctx context.Context, id int, jobs <-chan DocumentJob, results chan<- ProcessedResult, db Querier) {
+	for {
+		select {
+		case <-ctx.Done():
+			log.Printf("[worker %d] shutting down", id)
+			return
+		case job, ok := <-jobs:
+			if !ok {
+				return
+			}
 		delay := time.Duration(rand.Intn(2)+1) * 100 * time.Millisecond
 		time.Sleep(delay)
 
@@ -145,27 +154,27 @@ func worker(id int, jobs <-chan DocumentJob, results chan<- ProcessedResult, db 
 		keywords := ExtractKeywords(ocrText)
 		log.Printf("[worker %d] keywords: %s", id, keywords)
 
-	executorID := ""
-	if db != nil && db.Conn != nil {
-		eid, err := db.GetRoutingRule(job.CompanyOgrn, docType)
-		if err != nil {
-			log.Printf("[worker %d] routing error: %v, trying fallback", id, err)
-		}
-		if eid != "" {
-			executorID = eid
-			log.Printf("[worker %d] routing: doc_type=%s, rule_found=true, executor_id=%s", id, docType, executorID)
-		} else {
-			eid, err = db.GetFirstExecutorByRole(job.CompanyOgrn, "executor")
+		executorID := ""
+		if db != nil {
+			eid, err := db.GetRoutingRule(context.Background(), job.CompanyOgrn, docType)
 			if err != nil {
-				log.Printf("[worker %d] fallback executor error: %v", id, err)
-			} else {
-				executorID = eid
-				log.Printf("[worker %d] routing: doc_type=%s, rule_found=false, fallback_executor_id=%s", id, docType, executorID)
+				log.Printf("[worker %d] routing error: %v, trying fallback", id, err)
 			}
+			if eid != "" {
+				executorID = eid
+				log.Printf("[worker %d] routing: doc_type=%s, rule_found=true, executor_id=%s", id, docType, executorID)
+			} else {
+				eid, err = db.GetFirstExecutorByRole(context.Background(), job.CompanyOgrn, "executor")
+				if err != nil {
+					log.Printf("[worker %d] fallback executor error: %v", id, err)
+				} else {
+					executorID = eid
+					log.Printf("[worker %d] routing: doc_type=%s, rule_found=false, fallback_executor_id=%s", id, docType, executorID)
+				}
+			}
+		} else {
+			log.Printf("[worker %d] routing: DB not connected, executor will be assigned by Python worker", id)
 		}
-	} else {
-		log.Printf("[worker %d] routing: DB not connected, executor will be assigned by Python worker", id)
-	}
 
 		if executorID == "" {
 			log.Printf("[worker %d] WARNING: no executor found for company %s", id, job.CompanyOgrn)
@@ -183,19 +192,28 @@ func worker(id int, jobs <-chan DocumentJob, results chan<- ProcessedResult, db 
 			Keywords:      keywords,
 		}
 		results <- result
+		}
 	}
 }
 
-func StartWorkerPool(nc *nats.Conn, numWorkers int, db *RouterDB) {
+func StartWorkerPool(ctx context.Context, nc *nats.Conn, numWorkers int, db Querier) {
 	jobs := make(chan DocumentJob, 100)
 	results := make(chan ProcessedResult, 100)
 
 	for i := 0; i < numWorkers; i++ {
-		go worker(i, jobs, results, db)
+		go worker(ctx, i, jobs, results, db)
 	}
 
 	go func() {
-		for res := range results {
+		for {
+			select {
+			case <-ctx.Done():
+				log.Println("[pool] results publisher shutting down")
+				return
+			case res, ok := <-results:
+				if !ok {
+					return
+				}
 			payload, err := json.Marshal(res)
 			if err != nil {
 				log.Printf("[pool] marshal error: %v", err)
@@ -206,6 +224,7 @@ func StartWorkerPool(nc *nats.Conn, numWorkers int, db *RouterDB) {
 				log.Printf("[pool] publish document.processed error: %v", err)
 			}
 			log.Printf("[pool] publish OK for doc %s", res.DocumentID)
+			}
 		}
 	}()
 
@@ -230,4 +249,10 @@ func StartWorkerPool(nc *nats.Conn, numWorkers int, db *RouterDB) {
 	} else {
 		log.Printf("[pool] subscribed to %s", sub1.Subject)
 	}
+
+	<-ctx.Done()
+	log.Println("[pool] shutting down, draining NATS...")
+	nc.Drain()
+	close(jobs)
+	close(results)
 }

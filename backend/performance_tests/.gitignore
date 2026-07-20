@@ -1,0 +1,4 @@
+*.json
+!*_schema.json
+PERFORMANCE_REPORT.md
+__pycache__/

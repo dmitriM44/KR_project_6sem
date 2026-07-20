@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import client from '../api/client'
 import { useAuth } from '../contexts/AuthContext'
 import { DOC_TYPE_LABELS, STATUS_LABELS, STATUS_COLORS } from '../constants'
+import { ConfirmModal } from '../components/ConfirmModal'
 import type { Document as DocType, UserListItem, DocumentHistoryEntry } from '../types'
 
 export function DocumentPage() {
@@ -13,6 +14,7 @@ export function DocumentPage() {
   const queryClient = useQueryClient()
 
   const [showReassign, setShowReassign] = useState(false)
+  const [showDeleteModal, setShowDeleteModal] = useState(false)
   const [selectedExecutor, setSelectedExecutor] = useState('')
   const [error, setError] = useState('')
 
@@ -219,7 +221,7 @@ export function DocumentPage() {
             )}
             {canDelete && (
               <button
-                onClick={() => { if (confirm('Удалить документ?')) deleteMutation.mutate() }}
+                onClick={() => setShowDeleteModal(true)}
                 disabled={deleteMutation.isPending}
                 className="w-full border border-red-600 text-red-600 py-2 rounded text-sm hover:bg-red-50 disabled:opacity-50"
               >
@@ -286,6 +288,15 @@ export function DocumentPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={showDeleteModal}
+        onClose={() => setShowDeleteModal(false)}
+        onConfirm={() => deleteMutation.mutate()}
+        title="Удалить документ?"
+        message={`Вы уверены, что хотите удалить файл «${doc.original_filename}»? Это действие нельзя отменить.`}
+        confirmLabel="Удалить"
+      />
 
       {showReassign && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">

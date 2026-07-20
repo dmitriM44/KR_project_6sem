@@ -2,12 +2,42 @@
 package main
 
 import (
+	"archive/zip"
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func createTempInvoiceFile() (*os.File, error) {
+	f, err := os.CreateTemp("", "test-invoice-*.txt")
+	if err != nil {
+		return nil, err
+	}
+	f.WriteString("Счёт на оплату №123 от 01.01.2026 на сумму 50000 руб НДС оплату")
+	f.Close()
+	return os.Open(f.Name())
+}
+
+func createTempContractFile() (*os.File, error) {
+	f, err := os.CreateTemp("", "test-contract-*.txt")
+	if err != nil {
+		return nil, err
+	}
+	f.WriteString("Договор поставки между сторонами obligations terms")
+	f.Close()
+	return os.Open(f.Name())
+}
+
+func removeTempFile(path string) {
+	os.Remove(path)
+}
+
+func timeoutCh() <-chan time.Time {
+	return time.After(3 * time.Second)
+}
 
 func TestWorkerClassification(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "test-doc-*.txt")
@@ -24,7 +54,7 @@ func TestWorkerClassification(t *testing.T) {
 	jobs := make(chan DocumentJob, 1)
 	results := make(chan ProcessedResult, 1)
 
-	go worker(0, jobs, results, nil)
+	go worker(context.Background(), 0, jobs, results, nil)
 
 	jobs <- DocumentJob{
 		DocumentID:  "550e8400-e29b-41d4-a716-446655440000",
@@ -70,7 +100,7 @@ func TestWorkerNoExecutor(t *testing.T) {
 	jobs := make(chan DocumentJob, 1)
 	results := make(chan ProcessedResult, 1)
 
-	go worker(0, jobs, results, nil)
+	go worker(context.Background(), 0, jobs, results, nil)
 
 	jobs <- DocumentJob{
 		DocumentID:  "660e8400-e29b-41d4-a716-446655440001",
@@ -328,5 +358,193 @@ func TestProcessedResultJSON(t *testing.T) {
 	}
 	if strings.Contains(str, `"assigned_to"`) {
 		t.Error("old field assigned_to should not exist")
+	}
+}
+
+func TestExtractText_DOCX_Valid(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "docx-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	docxPath := tmpDir + "/test.docx"
+
+	f, err := os.Create(docxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("word/document.xml")
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	xmlContent := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Hello World from DOCX</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Second paragraph text</w:t></w:r></w:p>
+  </w:body>
+</w:document>`
+	w.Write([]byte(xmlContent))
+	zw.Close()
+	f.Close()
+
+	text := ExtractText(docxPath)
+	if text == "" {
+		t.Fatal("expected non-empty text from valid docx")
+	}
+	if !strings.Contains(text, "Hello World from DOCX") {
+		t.Errorf("expected 'Hello World from DOCX' in text, got: %s", text)
+	}
+	if !strings.Contains(text, "Second paragraph text") {
+		t.Errorf("expected 'Second paragraph text' in text, got: %s", text)
+	}
+}
+
+func TestExtractText_DOCX_Empty(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "docx-empty-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	docxPath := tmpDir + "/empty.docx"
+	f, err := os.Create(docxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("word/document.xml")
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	w.Write([]byte(`<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body></w:body></w:document>`))
+	zw.Close()
+	f.Close()
+
+	text := ExtractText(docxPath)
+	if text != "" {
+		t.Errorf("expected empty text for docx with no <w:t> elements, got: %s", text)
+	}
+}
+
+func TestExtractKeywords_InvalidWords(t *testing.T) {
+	garbage := "xml rels content types 6kk ybek dxcu mtp6j茯 nħbʜ q6w d7dz"
+	keywords := ExtractKeywords(garbage)
+	if keywords != "" {
+		t.Errorf("expected empty keywords for garbage, got: '%s'", keywords)
+	}
+}
+
+func TestExtractKeywords_ValidWords(t *testing.T) {
+	text := "Договор поставки товара между компаниями ООО Ромашка и ООО Ромашка и ИП Иванов поставка товара"
+	keywords := ExtractKeywords(text)
+	if keywords == "" {
+		t.Fatal("expected non-empty keywords")
+	}
+
+	words := strings.Split(keywords, ", ")
+	if len(words) < 3 {
+		t.Errorf("expected at least 3 keywords, got %d: %s", len(words), keywords)
+	}
+
+	lower := strings.ToLower(keywords)
+	for _, sw := range []string{" и ", " в ", " на "} {
+		if strings.Contains(lower, sw) {
+			t.Errorf("stop word found in keywords: %s", keywords)
+		}
+	}
+}
+
+func TestExtractKeywords_FrequencySorting(t *testing.T) {
+	text := "поставка товара поставка поставка документ поставка товара"
+	keywords := ExtractKeywords(text)
+	if keywords == "" {
+		t.Fatal("expected non-empty keywords")
+	}
+
+	words := strings.Split(keywords, ", ")
+	if len(words) < 1 {
+		t.Fatal("expected at least 1 keyword")
+	}
+
+	if words[0] != "поставка" {
+		t.Errorf("expected most frequent word 'поставка' first, got '%s'", words[0])
+	}
+}
+
+func TestExtractKeywords_ShortWordsFiltered(t *testing.T) {
+	text := "ООО Ромашка поставка товара между компаниями"
+	keywords := ExtractKeywords(text)
+
+	if strings.Contains(keywords, "ООО") {
+		t.Errorf("short word 'ООО' should be filtered, got: %s", keywords)
+	}
+}
+
+func TestClassify_AllDocTypes(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		expected string
+	}{
+		{"invoice", "счёт-фактура оплата НДС сумма", "invoice"},
+		{"contract", "договор обязательства стороны соглашение", "contract"},
+		{"act", "акт выполненных работ акт оказанных услуг", "act"},
+		{"waybill", "товарная накладная перевозка груз отправитель", "waybill"},
+		{"order", "приказываю распоряжение руководитель директор", "order"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			docType, conf := classify(tt.text, "doc.txt")
+			if docType != tt.expected {
+				t.Errorf("expected '%s', got '%s'", tt.expected, docType)
+			}
+			if conf < 0.80 || conf > 0.99 {
+				t.Errorf("confidence out of range: %f", conf)
+			}
+		})
+	}
+}
+
+func TestExtractText_UnknownExtension(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "test-*.xyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.WriteString("custom format content here")
+	tmpFile.Close()
+
+	text := ExtractText(tmpFile.Name())
+	if !strings.Contains(text, "custom format content here") {
+		t.Errorf("expected custom content, got: %s", text)
+	}
+}
+
+func TestExtractText_LargeTextFile(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "test-large-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+
+	bigText := strings.Repeat("Lorem ipsum dolor sit amet test content ", 500)
+	tmpFile.WriteString(bigText)
+	tmpFile.Close()
+
+	text := ExtractText(tmpFile.Name())
+	if len(text) == 0 {
+		t.Fatal("expected non-empty text")
+	}
+
+	if len(text) > 8192 {
+		t.Errorf("text should be truncated to 8192 bytes, got %d", len(text))
 	}
 }
